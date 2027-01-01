@@ -1,30 +1,46 @@
 package main
 
+import (
+	"context"
+	"time"
+)
+
 type WrapperHolder struct {
-	ping_wrappers []PingWrapperInterface
+	wrappers []Pinger
 }
 
-func (w *WrapperHolder) InitHosts(hosts []string, options Options, transition_writer *TransitionWriter) {
-	w.ping_wrappers = make([]PingWrapperInterface, len(hosts))
+func NewWrapperHolder(hosts []string, options Options, transitionWriter *TransitionWriter) (*WrapperHolder, error) {
+	wrappers := make([]Pinger, len(hosts))
 	for i, host := range hosts {
-		w.ping_wrappers[i] = NewPingWrapper(host, options, transition_writer)
+		wrapper, err := NewPingWrapper(host, options, transitionWriter)
+		if err != nil {
+			return nil, err
+		}
+		wrappers[i] = wrapper
+	}
+	return &WrapperHolder{wrappers: wrappers}, nil
+}
+
+func (w *WrapperHolder) CalcStats(timeoutThreshold time.Duration) {
+	for _, wrapper := range w.wrappers {
+		wrapper.CalcStats(timeoutThreshold)
 	}
 }
 
-func (w *WrapperHolder) CalcStats(timeout_threshold int64) {
-	for _, wrapper := range w.ping_wrappers {
-		wrapper.CalcStats(timeout_threshold)
+func (w *WrapperHolder) Start(ctx context.Context) error {
+	for i, wrapper := range w.wrappers {
+		if err := wrapper.Start(ctx); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				w.wrappers[j].Stop()
+			}
+			return err
+		}
 	}
-}
-
-func (w *WrapperHolder) Start() {
-	for _, ping_wrapper := range w.ping_wrappers {
-		ping_wrapper.Start()
-	}
+	return nil
 }
 
 func (w *WrapperHolder) Stop() {
-	for _, ping_wrapper := range w.ping_wrappers {
-		ping_wrapper.Stop()
+	for _, wrapper := range w.wrappers {
+		wrapper.Stop()
 	}
 }

@@ -8,81 +8,93 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strings"
+	"strconv"
+	"sync"
 	"time"
 
 	tcpshaker "github.com/tevino/tcp-shaker"
 )
 
 type TCPPingWrapper struct {
-	host          string
-	ip            *net.IPAddr
-	hstring       string
-	port          int
-	str_tgt       string
-	stats         *PWStats
-	stopCheckLoop bool
-	loopTicker    *time.Ticker
+	host       string
+	ip         *net.IPAddr
+	hstring    string
+	port       int
+	targetAddr string
+	stats      *PWStats
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
-func (w *TCPPingWrapper) Start() {
-	w.hstring = fmt.Sprintf("tcp://%v:%v (%v:%v)", w.host, w.port, w.ip.String(), w.port)
-	w.stats.hrepr = fmt.Sprintf("tcp://%v:%v", w.host, w.port)
-	w.stats.iprepr = w.ip.IP.String()
+func (w *TCPPingWrapper) Start(ctx context.Context) error {
+	portStr := strconv.Itoa(w.port)
+	hostRepr := "tcp://" + net.JoinHostPort(w.host, portStr)
+	w.targetAddr = net.JoinHostPort(w.ip.String(), portStr)
+	w.hstring = fmt.Sprintf("%s (%s)", hostRepr, w.targetAddr)
+	w.stats.SetIdentity(hostRepr, w.ip.IP.String())
 
-	if strings.Contains(w.stats.iprepr, ":") {
-		w.str_tgt = fmt.Sprintf("[%v]:%v", w.ip.String(), w.port)
-		w.hstring = fmt.Sprintf("tcp://%v:%v ([%v]:%v)", w.host, w.port, w.ip.String(), w.port)
-	} else {
-		w.str_tgt = fmt.Sprintf("%v:%v", w.ip.String(), w.port)
-	}
+	runCtx, cancel := context.WithCancel(ctx)
+	w.cancel = cancel
 
-	w.stopCheckLoop = false
-	w.loopTicker = time.NewTicker(time.Second)
-
-	go func(w *TCPPingWrapper) {
-		for !w.stopCheckLoop {
-			go func(t *TCPPingWrapper) {
-				t.spawnChecker()
-			}(w)
-			<-w.loopTicker.C
-		}
-	}(w)
-
-}
-
-func (w *TCPPingWrapper) spawnChecker() {
 	checker := tcpshaker.NewChecker()
+	// Capture ready channel before starting CheckingLoop because its defer resets c.isReady without a lock.
+	readyCh := checker.WaitReady()
 
-	ctx, stopChecker := context.WithCancel(context.Background())
-	defer stopChecker()
+	w.wg.Add(2)
 	go func() {
-		if err := checker.CheckingLoop(ctx); err != nil {
-			fmt.Println("checking loop stopped due to fatal error: ", err)
+		defer w.wg.Done()
+		if err := checker.CheckingLoop(runCtx); err != nil && runCtx.Err() == nil {
+			w.stats.SetError(fmt.Sprintf("tcp checker error: %v", err))
+			cancel()
 		}
 	}()
-	<-checker.WaitReady()
+
+	go func() {
+		defer w.wg.Done()
+		select {
+		case <-readyCh:
+		case <-runCtx.Done():
+			return
+		}
+
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+
+		for {
+			w.probeOnce(runCtx, checker)
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	return nil
+}
+
+func (w *TCPPingWrapper) probeOnce(ctx context.Context, checker *tcpshaker.Checker) {
+	if ctx.Err() != nil {
+		return
+	}
 	start := time.Now()
-	w.stats.lastsent = time.Now().UnixNano()
-	err := checker.CheckAddr(w.str_tgt, time.Second)
-	if err == nil {
-		w.stats.has_ever_received = true
-		w.stats.lastrecv = time.Now().UnixNano()
-		w.stats.lastrtt = time.Since(start)
-		w.stats.lastrtt_as_string = round(w.stats.lastrtt, 2).String()
+	if err := checker.CheckAddr(w.targetAddr, time.Second); err == nil {
+		rtt := time.Since(start)
+		w.stats.RecordReply(time.Now(), rtt, roundDuration(rtt, 2).String())
 	}
 }
 
 func (w *TCPPingWrapper) Stop() {
-	w.stopCheckLoop = true
-	w.loopTicker.Stop()
+	if w.cancel != nil {
+		w.cancel()
+	}
+	w.wg.Wait()
 }
 
 func (w *TCPPingWrapper) Host() string {
 	return w.hstring
 }
 
-func (w *TCPPingWrapper) CalcStats(timeout_threshold int64) PWStats {
-	w.stats.ComputeState(timeout_threshold)
-	return *w.stats
+func (w *TCPPingWrapper) CalcStats(timeoutThreshold time.Duration) StatsSnapshot {
+	return w.stats.ComputeState(timeoutThreshold)
 }
