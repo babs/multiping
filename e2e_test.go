@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pterm/pterm"
 )
 
 func buildTestBinary(t *testing.T) string {
@@ -168,4 +170,146 @@ func TestE2E_CLIExitCodesAndDiagnostics(t *testing.T) {
 			t.Fatalf("unexpected E2E transition entry: %v", entry)
 		}
 	})
+}
+
+func TestE2E_InteractivePTYLineWrapAndShutdown(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY test runs on Linux")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available for PTY harness")
+	}
+
+	bin := buildTestBinary(t)
+
+	// Start a TCP listener, close it to trigger loss, then re-bind the same port to trigger recovery + last-loss wrap.
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	port := ln.Addr().(*net.TCPAddr).Port
+	acceptLoop := func(l net.Listener) {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}
+	go acceptLoop(ln)
+
+	target := fmt.Sprintf("tcp4://127.0.0.1:%d", port)
+
+	// Launch multiping in a 60x24 PTY so pterm.GetTerminalWidth() returns 60 and triggers last-loss line wrapping.
+	const pyPTY = `
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+
+bin_path, target, ready_file = sys.argv[1], sys.argv[2], sys.argv[3]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
+
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(
+    [bin_path, target],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    preexec_fn=setup_ctty,
+)
+os.close(slave)
+
+buf = bytearray()
+deadline = time.monotonic() + 12.0
+sent_ctrl_c = False
+while time.monotonic() < deadline:
+    if not sent_ctrl_c and os.path.exists(ready_file):
+        os.write(master, b"\x03")
+        sent_ctrl_c = True
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+    if proc.poll() is not None:
+        break
+
+if proc.poll() is None:
+    proc.kill()
+rc = proc.wait()
+os.close(master)
+sys.stdout.buffer.write(buf)
+sys.exit(rc)
+`
+
+	stopMarker := filepath.Join(t.TempDir(), "stop")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "python3", "-c", pyPTY, bin, target, stopMarker)
+	var ptyOut bytes.Buffer
+	cmd.Stdout = &ptyOut
+
+	if err := cmd.Start(); err != nil {
+		_ = ln.Close()
+		t.Fatalf("start PTY harness: %v", err)
+	}
+
+	// Phase 1: healthy initial reply (~1.2s).
+	time.Sleep(1200 * time.Millisecond)
+	_ = ln.Close()
+
+	// Phase 2: outage (>2s threshold -> ❌ last reply).
+	time.Sleep(2400 * time.Millisecond)
+
+	// Phase 3: recovery on the same port -> ✅ + wrapped "(last loss ...)" line.
+	ln2, err := lc.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		_ = os.WriteFile(stopMarker, []byte("stop"), 0o600)
+		_ = cmd.Wait()
+		t.Fatalf("re-listen %s: %v", addr, err)
+	}
+	defer func() { _ = ln2.Close() }()
+	go acceptLoop(ln2)
+
+	time.Sleep(1500 * time.Millisecond)
+	if err := os.WriteFile(stopMarker, []byte("stop"), 0o600); err != nil {
+		t.Fatalf("write stop marker: %v", err)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("expected clean exit 0 on PTY Ctrl-C, got %v", err)
+	}
+
+	plain := pterm.RemoveColorFromString(ptyOut.String())
+	if !strings.Contains(plain, "❌ last reply") {
+		t.Fatalf("PTY output missing outage status (❌ last reply):\n%s", plain)
+	}
+	if !strings.Contains(plain, "(last loss ") {
+		t.Fatalf("PTY output missing recovered last-loss details:\n%s", plain)
+	}
+
+	// At 60 columns, "(last loss ...)" must be wrapped onto its own line, never on the same line as "✅".
+	var sawWrappedLastLoss bool
+	for _, line := range strings.Split(strings.ReplaceAll(plain, "\r", ""), "\n") {
+		if strings.Contains(line, "(last loss ") {
+			if strings.Contains(line, "✅") || strings.Contains(line, "tcp://") {
+				t.Fatalf("expected last-loss details wrapped onto a separate line at 60 cols, got %q", line)
+			}
+			sawWrappedLastLoss = true
+		}
+	}
+	if !sawWrappedLastLoss {
+		t.Fatal("did not find wrapped last-loss line in PTY output")
+	}
 }
