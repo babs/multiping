@@ -67,8 +67,7 @@ func run(prog string, args []string, stdout, stderr io.Writer) error {
 	defer stop()
 
 	if opts.update {
-		selfUpdate()
-		return nil
+		return selfUpdate(ctx)
 	}
 
 	hosts := fs.Args()

@@ -11,7 +11,6 @@ require (
 	github.com/pterm/pterm v0.12.69
 	github.com/tevino/tcp-shaker v0.0.0-20230517040324-fab7e241418c
 	github.com/ulikunitz/xz v0.5.15
-	github.com/valyala/fastjson v1.6.4
 	golang.org/x/mod v0.37.0
 )
 
