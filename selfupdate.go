@@ -24,9 +24,13 @@ import (
 const (
 	defaultLatestReleaseURL = "https://api.github.com/repos/babs/multiping/releases/latest"
 	defaultDownloadBaseURL  = "https://github.com/babs/multiping/releases/download"
-	maxMetadataBytes        = 1 << 20 // 1 MiB cap for release JSON and checksum manifests
-	updateHTTPTimeout       = 60 * time.Second
+	maxMetadataBytes        = 1 << 20  // 1 MiB cap for release JSON and checksum manifests
+	defaultMaxBinaryBytes   = 64 << 20 // 64 MiB cap on compressed and decompressed release binary
+	metadataHTTPTimeout     = 60 * time.Second
+	downloadHTTPTimeout     = 10 * time.Minute
 )
+
+var errBinaryTooLarge = errors.New("downloaded binary exceeds maximum allowed size")
 
 type githubRelease struct {
 	TagName string `json:"tag_name"`
@@ -42,22 +46,70 @@ type updateConfig struct {
 	currentVersion   string
 	stdin            io.Reader
 	targetPath       string
+	maxBinaryBytes   int64
+}
+
+func newUpdateHTTPClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect downgrade from https to %s", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+type maxBytesReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (m *maxBytesReader) Read(p []byte) (int, error) {
+	if m.remaining <= 0 {
+		var extra [1]byte
+		n, err := m.r.Read(extra[:])
+		if n > 0 {
+			return 0, errBinaryTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > m.remaining {
+		p = p[:m.remaining]
+	}
+	n, err := m.r.Read(p)
+	m.remaining -= int64(n)
+	return n, err
 }
 
 func selfUpdate(ctx context.Context) error {
 	return runSelfUpdate(ctx, updateConfig{
 		latestReleaseURL: defaultLatestReleaseURL,
 		downloadBaseURL:  defaultDownloadBaseURL,
-		client:           &http.Client{Timeout: updateHTTPTimeout},
+		client:           newUpdateHTTPClient(),
 		goos:             runtime.GOOS,
 		goarch:           runtime.GOARCH,
 		currentVersion:   Version,
 		stdin:            os.Stdin,
+		maxBinaryBytes:   defaultMaxBinaryBytes,
 	})
 }
 
 func runSelfUpdate(ctx context.Context, cfg updateConfig) error {
-	latestRelease, err := fetchLatestRelease(ctx, cfg.client, cfg.latestReleaseURL)
+	if cfg.maxBinaryBytes <= 0 {
+		cfg.maxBinaryBytes = defaultMaxBinaryBytes
+	}
+
+	metaCtx, metaCancel := context.WithTimeout(ctx, metadataHTTPTimeout)
+	defer metaCancel()
+
+	latestRelease, err := fetchLatestRelease(metaCtx, cfg.client, cfg.latestReleaseURL, cfg.currentVersion)
 	if err != nil {
 		return err
 	}
@@ -75,7 +127,7 @@ func runSelfUpdate(ctx context.Context, cfg updateConfig) error {
 		log.Println("new version detected, upgrading")
 		if cfg.currentVersion == "v0.0.0" {
 			log.Println("development release detected, press enter to proceed")
-			if _, err := bufio.NewReader(cfg.stdin).ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+			if _, err := bufio.NewReader(cfg.stdin).ReadBytes('\n'); err != nil {
 				return fmt.Errorf("read confirmation: %w", err)
 			}
 		}
@@ -99,14 +151,20 @@ func runSelfUpdate(ctx context.Context, cfg updateConfig) error {
 		return nil
 	}
 
-	checksum, err := fetchChecksum(ctx, cfg.client, checksumLink, binaryName)
+	checksumCtx, checksumCancel := context.WithTimeout(ctx, metadataHTTPTimeout)
+	defer checksumCancel()
+
+	checksum, err := fetchChecksum(checksumCtx, cfg.client, checksumLink, binaryName, cfg.currentVersion)
 	if err != nil {
 		return err
 	}
 	opts.Checksum = checksum
 
+	dlCtx, dlCancel := context.WithTimeout(ctx, downloadHTTPTimeout)
+	defer dlCancel()
+
 	log.Printf("downloading %s", downloadLink)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadLink, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, downloadLink, nil)
 	if err != nil {
 		return fmt.Errorf("build download request: %w", err)
 	}
@@ -124,12 +182,14 @@ func runSelfUpdate(ctx context.Context, cfg updateConfig) error {
 		return fmt.Errorf("download release %s: unexpected HTTP status %s", downloadLink, resp.Status)
 	}
 
-	xzReader, err := xz.NewReader(resp.Body)
+	boundedBody := &maxBytesReader{r: resp.Body, remaining: cfg.maxBinaryBytes}
+	xzReader, err := xz.NewReader(boundedBody)
 	if err != nil {
 		return fmt.Errorf("init xz reader: %w", err)
 	}
+	boundedBinary := &maxBytesReader{r: xzReader, remaining: cfg.maxBinaryBytes}
 
-	if err := selfupdate.Apply(xzReader, opts); err != nil {
+	if err := selfupdate.Apply(boundedBinary, opts); err != nil {
 		return fmt.Errorf("unable to upgrade: %w", err)
 	}
 
@@ -137,12 +197,12 @@ func runSelfUpdate(ctx context.Context, cfg updateConfig) error {
 	return nil
 }
 
-func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL string) (string, error) {
+func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, currentVersion string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("build latest release request: %w", err)
 	}
-	req.Header.Set("User-Agent", "multiping/"+Version)
+	req.Header.Set("User-Agent", "multiping/"+currentVersion)
 	req.Header.Set("Accept", "application/vnd.github+json")
 
 	resp, err := client.Do(req)
@@ -166,18 +226,18 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL string)
 	if version == "" {
 		version = rel.Name
 	}
-	if !semver.IsValid(version) || strings.ContainsAny(version, `/\`) {
+	if !semver.IsValid(version) {
 		return "", fmt.Errorf("invalid release version %q", version)
 	}
 	return version, nil
 }
 
-func fetchChecksum(ctx context.Context, client *http.Client, checksumURL, binaryName string) ([]byte, error) {
+func fetchChecksum(ctx context.Context, client *http.Client, checksumURL, binaryName, currentVersion string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build checksum request: %w", err)
 	}
-	req.Header.Set("User-Agent", "multiping/"+Version)
+	req.Header.Set("User-Agent", "multiping/"+currentVersion)
 
 	resp, err := client.Do(req)
 	if err != nil {

@@ -20,6 +20,7 @@ type TCPPingWrapper struct {
 	port       int
 	targetAddr string
 	stats      *PWStats
+	onFatal    func(error)
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 }

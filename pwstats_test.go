@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 func TestPWStats_UpFromStartProducesNoSpuriousTransition(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "transitions.jsonl")
-	tw, err := NewTransitionWriter(context.Background(), logPath)
+	tw, err := NewTransitionWriter(logPath)
 	if err != nil {
 		t.Fatalf("NewTransitionWriter: %v", err)
 	}
@@ -58,7 +57,7 @@ func TestPWStats_UpFromStartProducesNoSpuriousTransition(t *testing.T) {
 func TestPWStats_UpDownUpLogsTransitionsWithExactSchema(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "transitions.jsonl")
-	tw, err := NewTransitionWriter(context.Background(), logPath)
+	tw, err := NewTransitionWriter(logPath)
 	if err != nil {
 		t.Fatalf("NewTransitionWriter: %v", err)
 	}
@@ -108,34 +107,58 @@ func TestPWStats_UpDownUpLogsTransitionsWithExactSchema(t *testing.T) {
 	}
 
 	var first, second map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+	dec1 := json.NewDecoder(strings.NewReader(lines[0]))
+	dec1.UseNumber()
+	if err := dec1.Decode(&first); err != nil {
 		t.Fatalf("unmarshal line 1: %v", err)
 	}
-	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+	dec2 := json.NewDecoder(strings.NewReader(lines[1]))
+	dec2.UseNumber()
+	if err := dec2.Decode(&second); err != nil {
 		t.Fatalf("unmarshal line 2: %v", err)
 	}
 
-	// Preserve legacy JSON wire keys (notably "Ip").
-	for _, key := range []string{"Timestamp", "UnixNano", "Host", "Ip", "Transition", "State"} {
-		if _, ok := first[key]; !ok {
-			t.Fatalf("missing key %q in transition JSON: %s", key, lines[0])
+	downAt := base.Add(2200 * time.Millisecond)
+	upAt := base.Add(6200 * time.Millisecond)
+
+	assertTransitionJSON := func(label string, obj map[string]any, wantTime time.Time, wantTrans string, wantState bool) {
+		t.Helper()
+		if len(obj) != 6 {
+			t.Fatalf("%s: got %d keys, want 6: %v", label, len(obj), obj)
+		}
+		if got, ok := obj["Timestamp"].(string); !ok || got != wantTime.String() {
+			t.Fatalf("%s: Timestamp = %#v, want %q", label, obj["Timestamp"], wantTime.String())
+		}
+		num, ok := obj["UnixNano"].(json.Number)
+		if !ok {
+			t.Fatalf("%s: UnixNano type = %T, want json.Number", label, obj["UnixNano"])
+		}
+		gotNano, err := num.Int64()
+		if err != nil || gotNano != wantTime.UnixNano() {
+			t.Fatalf("%s: UnixNano = %v (err=%v), want %d", label, gotNano, err, wantTime.UnixNano())
+		}
+		if got, ok := obj["Host"].(string); !ok || got != "unstable-server" {
+			t.Fatalf("%s: Host = %#v, want %q", label, obj["Host"], "unstable-server")
+		}
+		if got, ok := obj["Ip"].(string); !ok || got != "192.0.2.10" {
+			t.Fatalf("%s: Ip = %#v, want %q", label, obj["Ip"], "192.0.2.10")
+		}
+		if got, ok := obj["Transition"].(string); !ok || got != wantTrans {
+			t.Fatalf("%s: Transition = %#v, want %q", label, obj["Transition"], wantTrans)
+		}
+		if got, ok := obj["State"].(bool); !ok || got != wantState {
+			t.Fatalf("%s: State = %#v, want %v", label, obj["State"], wantState)
 		}
 	}
-	if first["Transition"] != "up to down" || first["State"] != false {
-		t.Fatalf("unexpected first transition: %v", first)
-	}
-	if first["Host"] != "unstable-server" || first["Ip"] != "192.0.2.10" {
-		t.Fatalf("unexpected identity in first transition: %v", first)
-	}
-	if second["Transition"] != "down to up" || second["State"] != true {
-		t.Fatalf("unexpected second transition: %v", second)
-	}
+
+	assertTransitionJSON("first", first, downAt, "up to down", false)
+	assertTransitionJSON("second", second, upAt, "down to up", true)
 }
 
 func TestPWStats_DownFromStartThenRecovers(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "transitions.jsonl")
-	tw, err := NewTransitionWriter(context.Background(), logPath)
+	tw, err := NewTransitionWriter(logPath)
 	if err != nil {
 		t.Fatalf("NewTransitionWriter: %v", err)
 	}

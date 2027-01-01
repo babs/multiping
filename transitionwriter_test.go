@@ -1,22 +1,19 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestTransitionWriter_ConcurrentWritesAndClose(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.log")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	w, err := NewTransitionWriter(ctx, path)
+	w, err := NewTransitionWriter(path)
 	if err != nil {
 		t.Fatalf("NewTransitionWriter: %v", err)
 	}
@@ -58,10 +55,43 @@ func TestTransitionWriter_ConcurrentWritesAndClose(t *testing.T) {
 
 func TestTransitionWriter_NilReceiverSafe(t *testing.T) {
 	var w *TransitionWriter
+	if w.Errors() != nil {
+		t.Fatal("expected nil error channel on nil receiver")
+	}
 	if err := w.WriteString("noop\n"); err != nil {
 		t.Fatalf("nil WriteString: %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("nil Close: %v", err)
+	}
+}
+
+func TestTransitionWriter_ReportsFlushError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	w, err := NewTransitionWriter(path)
+	if err != nil {
+		t.Fatalf("NewTransitionWriter: %v", err)
+	}
+
+	// Close the underlying file handle to force the background flush to fail.
+	w.mu.Lock()
+	_ = w.fh.Close()
+	w.mu.Unlock()
+
+	if err := w.WriteString("lost-transition\n"); err != nil {
+		t.Fatalf("buffered WriteString: %v", err)
+	}
+
+	select {
+	case err := <-w.Errors():
+		if err == nil {
+			t.Fatal("expected non-nil flush error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for TransitionWriter flush error")
+	}
+
+	if err := w.Close(); err == nil {
+		t.Fatal("expected Close to return error on closed underlying file")
 	}
 }

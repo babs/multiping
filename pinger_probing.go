@@ -16,10 +16,10 @@ type ProbingWrapper struct {
 	host       string
 	ip         *net.IPAddr
 	hstring    string
-	pinger     *probing.Pinger
 	size       int
 	stats      *PWStats
 	privileged bool
+	onFatal    func(error)
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 }
@@ -44,7 +44,6 @@ func (w *ProbingWrapper) Start(ctx context.Context) error {
 		pinger.SetPrivileged(w.privileged)
 	}
 
-	w.pinger = pinger
 	w.hstring = fmt.Sprintf("%s (%s)", w.host, w.ip.String())
 	w.stats.SetIdentity(w.host, w.ip.IP.String())
 
@@ -55,7 +54,11 @@ func (w *ProbingWrapper) Start(ctx context.Context) error {
 	go func() {
 		defer w.wg.Done()
 		if runErr := pinger.RunWithContext(runCtx); runErr != nil && runCtx.Err() == nil {
-			w.stats.SetError(runErr.Error())
+			if w.onFatal != nil {
+				w.onFatal(fmt.Errorf("%s: %w", w.host, runErr))
+			} else {
+				w.stats.SetError(runErr.Error())
+			}
 		}
 	}()
 

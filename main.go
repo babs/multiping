@@ -35,19 +35,30 @@ type Options struct {
 	systemPingOptions string
 }
 
+type usageError struct {
+	err error
+}
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
 func main() {
 	if err := run(os.Args[0], os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		var uerr usageError
+		if errors.As(err, &uerr) {
+			os.Exit(2)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(prog string, args []string, stdout, stderr io.Writer) error {
+func run(prog string, args []string, stdout, stderr io.Writer) (retErr error) {
 	var opts Options
 	fs := flag.NewFlagSet(prog, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.BoolVar(&opts.privileged, "privileged", false, "switch to privileged mode (default if run as root or on windows; ineffective with '-s')")
-	fs.IntVar(&opts.size, "size", 24, "pure-go ICMP packet size (without header's 28 Bytes (note: values to test common limits: 1472 or 8972))\nnot relevant for system's ping, refer to system's ping man page and ping-options option")
+	fs.IntVar(&opts.size, "size", 24, "pure-go ICMP packet size (without IP+ICMP headers: 28 Bytes IPv4 / 48 Bytes IPv6; e.g. 1472/8972 IPv4 or 1452/8952 IPv6)\nnot relevant for system's ping, refer to system's ping man page and ping-options option")
 	fs.BoolVar(&opts.system, "s", false, "uses system's ping")
 	fs.StringVar(&opts.systemPingOptions, "ping-options", "", "quoted options to provide to system's ping (ex: \"-Q 2\"), implies '-s', refer to system's ping man page")
 	fs.BoolVar(&opts.quiet, "q", false, "quiet mode, disable live update")
@@ -61,14 +72,12 @@ func run(prog string, args []string, stdout, stderr io.Writer) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError{err: err}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+	// Run self-update and DNS resolution before intercepting signals so Ctrl-C exits immediately on blocking stdin/DNS.
 	if opts.update {
-		return selfUpdate(ctx)
+		return selfUpdate(context.Background())
 	}
 
 	hosts := fs.Args()
@@ -80,24 +89,29 @@ func run(prog string, args []string, stdout, stderr io.Writer) error {
 		opts.system = true
 	}
 
+	// Validate and resolve targets before creating the transition log so invalid targets never truncate an existing file.
+	wh, err := NewWrapperHolder(hosts, opts, nil)
+	if err != nil {
+		return err
+	}
+
 	var tw *TransitionWriter
 	if opts.logFile != "" {
-		var err error
-		tw, err = NewTransitionWriter(ctx, opts.logFile)
+		tw, err = NewTransitionWriter(opts.logFile)
 		if err != nil {
 			return err
 		}
+		wh.SetTransitionWriter(tw)
 		defer func() {
-			if closeErr := tw.Close(); closeErr != nil {
-				_, _ = fmt.Fprintf(stderr, "close transition log: %v\n", closeErr)
+			if closeErr := tw.Close(); closeErr != nil && retErr == nil {
+				retErr = fmt.Errorf("close transition log: %w", closeErr)
 			}
 		}()
 	}
 
-	wh, err := NewWrapperHolder(hosts, opts, tw)
-	if err != nil {
-		return err
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	if err := wh.Start(ctx); err != nil {
 		return err
 	}
@@ -118,6 +132,10 @@ func run(prog string, args []string, stdout, stderr io.Writer) error {
 		display.Update()
 		for {
 			select {
+			case err := <-wh.Errors():
+				return err
+			case err := <-tw.Errors():
+				return fmt.Errorf("write transition log: %w", err)
 			case <-ctx.Done():
 				return nil
 			case <-ticker.C:
@@ -129,15 +147,43 @@ func run(prog string, args []string, stdout, stderr io.Writer) error {
 	if _, err := fmt.Fprint(stdout, VersionString()); err != nil {
 		return err
 	}
-	wh.CalcStats(defaultTimeoutThreshold)
+	reportedErrors := make([]string, len(wh.wrappers))
+	if err := pollQuietStats(wh, defaultTimeoutThreshold, stderr, reportedErrors); err != nil {
+		return err
+	}
 	for {
 		select {
+		case err := <-wh.Errors():
+			return err
+		case err := <-tw.Errors():
+			return fmt.Errorf("write transition log: %w", err)
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			wh.CalcStats(defaultTimeoutThreshold)
+			if err := pollQuietStats(wh, defaultTimeoutThreshold, stderr, reportedErrors); err != nil {
+				return err
+			}
 		}
 	}
+}
+
+func pollQuietStats(wh *WrapperHolder, timeoutThreshold time.Duration, stderr io.Writer, reportedErrors []string) error {
+	snaps := wh.CalcStats(timeoutThreshold)
+	failed := 0
+	for i, snap := range snaps {
+		if snap.ErrorMessage == "" {
+			continue
+		}
+		failed++
+		if reportedErrors[i] != snap.ErrorMessage {
+			reportedErrors[i] = snap.ErrorMessage
+			_, _ = fmt.Fprintf(stderr, "%s: %s\n", wh.wrappers[i].Host(), snap.ErrorMessage)
+		}
+	}
+	if len(snaps) > 0 && failed == len(snaps) {
+		return errors.New("all targets failed")
+	}
+	return nil
 }
 
 func VersionString() string {

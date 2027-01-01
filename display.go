@@ -12,13 +12,22 @@ type Display struct {
 	holder         *WrapperHolder
 	area           *pterm.AreaPrinter
 	longestHostLen int
-	now            func() time.Time
 }
 
 func NewDisplay(holder *WrapperHolder) *Display {
-	return &Display{
+	d := &Display{
 		holder: holder,
-		now:    time.Now,
+	}
+	d.computeLongestHostLen()
+	return d
+}
+
+func (d *Display) computeLongestHostLen() {
+	d.longestHostLen = 0
+	for _, wrapper := range d.holder.wrappers {
+		if len(wrapper.Host()) > d.longestHostLen {
+			d.longestHostLen = len(wrapper.Host())
+		}
 	}
 }
 
@@ -28,12 +37,7 @@ func (d *Display) Start() error {
 		return err
 	}
 	d.area = area
-	d.longestHostLen = 0
-	for _, wrapper := range d.holder.wrappers {
-		if len(wrapper.Host()) > d.longestHostLen {
-			d.longestHostLen = len(wrapper.Host())
-		}
-	}
+	d.computeLongestHostLen()
 	return nil
 }
 
@@ -48,11 +52,12 @@ func (d *Display) Update() {
 	if d.area == nil {
 		return
 	}
+	d.area.Update(d.render(time.Now(), pterm.GetTerminalWidth()))
+}
+
+func (d *Display) render(now time.Time, width int) string {
 	var sb strings.Builder
 	sb.WriteString(VersionString())
-
-	now := d.now()
-	width := pterm.GetTerminalWidth()
 
 	for _, wrapper := range d.holder.wrappers {
 		_, _ = fmt.Fprintf(&sb, "%-*s", d.longestHostLen+2, wrapper.Host())
@@ -67,10 +72,11 @@ func (d *Display) Update() {
 		default:
 			sb.WriteString(boldGreen.Sprintf("✅ %-8s", stats.LastRTTString))
 			if !stats.LastLoss.IsZero() {
+				// Strip monotonic reading so wall-clock age advances across host suspend.
 				lastLog := fmt.Sprintf(
 					" (last loss %s: %s ago for %s)",
 					stats.LastLoss.Format("2006-01-02 15:04:05"),
-					now.Sub(stats.LastLoss).Round(time.Second),
+					max(now.Round(0).Sub(stats.LastLoss).Round(time.Second), 0),
 					stats.LastLossDuration.Round(time.Second/10),
 				)
 				if width > 0 && d.longestHostLen+12+len(lastLog) >= width {
@@ -83,7 +89,7 @@ func (d *Display) Update() {
 		sb.WriteString("\n")
 	}
 
-	d.area.Update(sb.String())
+	return sb.String()
 }
 
 var (

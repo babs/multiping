@@ -47,7 +47,7 @@ func TestSystemPingWrapper_PreservesTransitionWriterAndReapsProcess(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	tw, err := NewTransitionWriter(ctx, logPath)
+	tw, err := NewTransitionWriter(logPath)
 	if err != nil {
 		t.Fatalf("NewTransitionWriter: %v", err)
 	}
@@ -85,6 +85,9 @@ func TestSystemPingWrapper_PreservesTransitionWriterAndReapsProcess(t *testing.T
 
 	sysW.Stop()
 
+	if sysW.cmd.ProcessState == nil {
+		t.Fatal("expected ping subprocess to be reaped by cmd.Wait")
+	}
 	if !gotReply {
 		t.Fatal("did not receive a system ping reply from 127.0.0.1 within 3s")
 	}

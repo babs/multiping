@@ -30,7 +30,7 @@ Available probing methods:
 
 Pure Go is the default option. For unprivileged users ([see Linux notes](#linux-notes-on-pure-go-ping)), the system `ping` command (usually available with capabilities or setuid) can be used with the `-s` flag. Privileged mode (default when running as root or on Windows) can be enabled with `-privileged`.
 
-On the pure Go implementation, ICMP packet size can be specified with `-size`. The do-not-fragment bit is set only on Linux (which limits `-size` MTU probing on other platforms). The given size excludes the 28-byte header (common limits: `1472` or `8972`). `-size` has no effect with `-s`; use `-ping-options` and refer to your system `ping` manual.
+On the pure Go implementation, ICMP packet size can be specified with `-size`. The do-not-fragment bit is set only on Linux (which limits `-size` MTU probing on other platforms). The given size excludes the IP and ICMP headers (28 bytes for IPv4, 48 bytes for IPv6; common MTU limits are `1472` / `8972` for IPv4 and `1452` / `8952` for IPv6). `-size` has no effect with `-s`; use `-ping-options` and refer to your system `ping` manual.
 
 Hints can be given about address family resolution using `ip<family>://`: `ip://` is the default, `ip4://` forces IPv4, and `ip6://` forces IPv6. Example:
 - `google.com` is equivalent to `ip://google.com`
@@ -54,22 +54,25 @@ As with `ip://`, `tcp://` supports address family hints:
 ### Transition logging
 
 Transition logging can be enabled with `-log filename`.
+Only real state transitions after startup are logged (a target already reachable at startup does not emit an initial `down to up` event).
 Each line is a JSON object with:
 
 * `Timestamp` (string): timestamp
 * `UnixNano` (int64): timestamp in nanoseconds
-* `Host` (string): host provided as argument (including protocol)
+* `Host` (string): host as given on the command line, scheme included (`tcp4://` and `tcp6://` are normalized to `tcp://host:port`)
 * `Ip` (string): resolved IP address
 * `State` (bool): `true` if alive, `false` if timed out
 * `Transition` (string): `"down to up"` or `"up to down"`
 
 ### Quiet mode
 
-`-q` disables the live terminal display, useful together with `-log`.
+`-q` disables the live terminal display, useful together with `-log`. Per-target errors (such as a system `ping` process exiting under `-s`) are printed once to `stderr`, and `multiping` exits with status `1` once every target has failed.
+
+In both interactive and quiet modes, `multiping` exits with status `1` immediately if a pure-Go ICMP or TCP prober hits a fatal error or if transition logging fails.
 
 ### Self update
 
-Starting with `v1.2.0`, `multiping` can self-update from GitHub releases with the `-update` flag. Releases are verified against `multiping.sha256sum` before replacing the binary.
+Starting with `v1.2.0`, `multiping` can self-update from GitHub releases with the `-update` flag. Versions after `v1.5.3` verify downloads against `multiping.sha256sum` before replacing the binary.
 
 ## Linux notes on pure Go ping
 

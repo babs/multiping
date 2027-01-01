@@ -51,6 +51,12 @@ func NewPWStats(transitionWriter *TransitionWriter) *PWStats {
 	}
 }
 
+func (p *PWStats) SetTransitionWriter(tw *TransitionWriter) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.transitionWriter = tw
+}
+
 func (p *PWStats) SetIdentity(hostRepr, ipRepr string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,10 +17,11 @@ type TransitionWriter struct {
 	mu     sync.Mutex
 	closed bool
 	done   chan struct{}
+	errCh  chan error
 	wg     sync.WaitGroup
 }
 
-func NewTransitionWriter(ctx context.Context, filename string) (*TransitionWriter, error) {
+func NewTransitionWriter(filename string) (*TransitionWriter, error) {
 	//nolint:gosec // user-provided transition log path from -log flag
 	fh, err := os.Create(filename)
 	if err != nil {
@@ -32,6 +32,7 @@ func NewTransitionWriter(ctx context.Context, filename string) (*TransitionWrite
 		fh:     fh,
 		writer: bufio.NewWriter(fh),
 		done:   make(chan struct{}),
+		errCh:  make(chan error, 1),
 	}
 
 	w.wg.Add(1)
@@ -41,21 +42,38 @@ func NewTransitionWriter(ctx context.Context, filename string) (*TransitionWrite
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
-				return
 			case <-w.done:
 				return
 			case <-ticker.C:
 				w.mu.Lock()
+				var flushErr error
 				if !w.closed {
-					_ = w.writer.Flush()
+					flushErr = w.writer.Flush()
 				}
 				w.mu.Unlock()
+				w.recordErr(flushErr)
 			}
 		}
 	}()
 
 	return w, nil
+}
+
+func (w *TransitionWriter) recordErr(err error) {
+	if err == nil {
+		return
+	}
+	select {
+	case w.errCh <- err:
+	default:
+	}
+}
+
+func (w *TransitionWriter) Errors() <-chan error {
+	if w == nil {
+		return nil
+	}
+	return w.errCh
 }
 
 func (w *TransitionWriter) WriteString(st string) error {
@@ -68,6 +86,7 @@ func (w *TransitionWriter) WriteString(st string) error {
 		return errors.New("transition writer closed")
 	}
 	_, err := w.writer.WriteString(st)
+	w.recordErr(err)
 	return err
 }
 

@@ -22,6 +22,7 @@ type TCPPingWrapper struct {
 	port       int
 	targetAddr string
 	stats      *PWStats
+	onFatal    func(error)
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 }
@@ -44,7 +45,11 @@ func (w *TCPPingWrapper) Start(ctx context.Context) error {
 	go func() {
 		defer w.wg.Done()
 		if err := checker.CheckingLoop(runCtx); err != nil && runCtx.Err() == nil {
-			w.stats.SetError(fmt.Sprintf("tcp checker error: %v", err))
+			if w.onFatal != nil {
+				w.onFatal(fmt.Errorf("%s: tcp checker error: %w", hostRepr, err))
+			} else {
+				w.stats.SetError(fmt.Sprintf("tcp checker error: %v", err))
+			}
 			cancel()
 		}
 	}()

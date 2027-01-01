@@ -66,6 +66,7 @@ done
 
 echo "[*] sha256sum"
 (cd dist && sha256sum -- *) | tee -a "$checksum_tmp"
+chmod 0644 "$checksum_tmp"
 mv "$checksum_tmp" "dist/${BINBASE}.sha256sum"
 
 echo "[*] done"
