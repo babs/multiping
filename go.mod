@@ -12,7 +12,7 @@ require (
 	github.com/tevino/tcp-shaker v0.0.0-20230517040324-fab7e241418c
 	github.com/ulikunitz/xz v0.5.15
 	github.com/valyala/fastjson v1.6.4
-	golang.org/x/mod v0.35.0
+	golang.org/x/mod v0.37.0
 )
 
 require (
@@ -30,8 +30,8 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/crypto v0.52.0 // indirect
 	golang.org/x/net v0.55.0 // indirect
-	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/sync v0.21.0 // indirect
 	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/term v0.43.0 // indirect
-	golang.org/x/text v0.37.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 )
