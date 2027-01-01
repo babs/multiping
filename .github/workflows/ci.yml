@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Run tests with race detector
+        run: go test -race -cover -mod=vendor ./...
+      - name: Vet Linux and Windows targets
+        run: |
+          go vet -mod=vendor ./...
+          GOOS=windows go vet -mod=vendor ./...
+      - name: Verify vendor build
+        run: CGO_ENABLED=0 go build -mod=vendor -o /dev/null .
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+      - name: Lint release.sh
+        run: shellcheck release.sh

@@ -2,41 +2,55 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/shlex"
 )
 
 type SystemPingWrapper struct {
-	host         string
-	ip           *net.IPAddr
-	hstring      string
-	stats        *PWStats
-	cmd          *exec.Cmd
-	ping_options string
+	host        string
+	ip          *net.IPAddr
+	hstring     string
+	stats       *PWStats
+	cmd         *exec.Cmd
+	pingOptions string
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
-var time_extractor = regexp.MustCompile(`time[=<]([\d\.]+) *(.?s)`)
-var time_extractor_non_local = regexp.MustCompile(`[=<]([\d\.]+) *(.?s)`)
+var (
+	timeExtractor         = regexp.MustCompile(`time[=<]([\d.]+) *(.?s)`)
+	timeExtractorNonLocal = regexp.MustCompile(`[=<]([\d.]+) *(.?s)`)
+)
 
-func (w *SystemPingWrapper) Start() {
+func parseSystemPingRTT(line string, nonLocal bool) (string, bool) {
+	extractor := timeExtractor
+	if nonLocal {
+		extractor = timeExtractorNonLocal
+	}
+	match := extractor.FindStringSubmatch(line)
+	if len(match) < 3 {
+		return "", false
+	}
+	return match[1] + match[2], true
+}
+
+func (w *SystemPingWrapper) Start(ctx context.Context) error {
 	w.hstring = fmt.Sprintf("%s (%s)", w.host, w.ip.String())
-	w.stats.hrepr = w.host
-	w.stats.iprepr = w.ip.String()
+	w.stats.SetIdentity(w.host, w.ip.String())
 
 	var path string
-
-	// Looks like an ipv6 ? search for ping6
-	// Some systems doesn't have ping6 because ping handle both v4 and v6
-	// so not finding ping6 is not necessarily a problem
+	// Prefer ping6 for IPv6 when present; fall back to dual-stack ping.
 	if strings.Contains(w.ip.String(), ":") {
 		path, _ = exec.LookPath("ping6")
 	}
@@ -45,55 +59,83 @@ func (w *SystemPingWrapper) Start() {
 		var err error
 		path, err = exec.LookPath("ping")
 		if err != nil {
-			log.Fatal(err)
+			return fmt.Errorf("locate system ping: %w", err)
 		}
 	}
 
-	args, err := shlex.Split(w.ping_options)
+	args, err := shlex.Split(w.pingOptions)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("parse ping-options %q: %w", w.pingOptions, err)
 	}
 
-	extractor := time_extractor
-
-	if runtime.GOOS == "windows" {
+	nonLocal := runtime.GOOS == "windows"
+	if nonLocal {
 		args = append(args, "-t")
-		extractor = time_extractor_non_local
 	}
 	args = append(args, w.ip.String())
 
-	w.cmd = exec.Command(path, args...)
-	w.cmd.Env = append(w.cmd.Environ(), "LANG=C")
+	runCtx, cancel := context.WithCancel(ctx)
+	w.cancel = cancel
 
-	w.stats = &PWStats{
-		state: true,
+	//nolint:gosec // intentional execution of system ping with user-supplied -ping-options
+	cmd := exec.CommandContext(runCtx, path, args...)
+	cmd.Env = append(cmd.Environ(), "LANG=C")
+	if runtime.GOOS != "windows" {
+		cmd.Cancel = func() error {
+			return cmd.Process.Signal(os.Interrupt)
+		}
+		cmd.WaitDelay = 2 * time.Second
 	}
-	r, _ := w.cmd.StdoutPipe()
-	scanner := bufio.NewScanner(r)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return fmt.Errorf("pipe system ping stdout for %s: %w", w.host, err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return fmt.Errorf("start system ping for %s: %w", w.host, err)
+	}
+	w.cmd = cmd
+
+	w.wg.Add(1)
 	go func() {
-		// Read line by line and process it
+		defer w.wg.Done()
+		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
-			line := scanner.Text()
-			extracted := extractor.FindAllStringSubmatch(line, -1)
-			if len(extracted) > 0 {
-				w.stats.lastrecv = time.Now().UnixNano()
-				w.stats.lastrtt_as_string = extracted[0][1] + extracted[0][2]
+			if rtt, ok := parseSystemPingRTT(scanner.Text(), nonLocal); ok {
+				w.stats.RecordReply(time.Now(), 0, rtt)
 			}
 		}
-		w.stats.error_message = fmt.Sprintf("%v exited code %v", w.cmd.String(), w.cmd.ProcessState.ExitCode())
+		waitErr := cmd.Wait()
+		if runCtx.Err() != nil {
+			return
+		}
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+		w.stats.SetError(fmt.Sprintf("%s exited code %d", cmd.String(), exitCode))
 	}()
-	w.cmd.Start()
+
+	return nil
 }
 
 func (w *SystemPingWrapper) Stop() {
-	w.cmd.Process.Signal(os.Interrupt)
+	if w.cancel != nil {
+		w.cancel()
+	}
+	w.wg.Wait()
 }
 
 func (w *SystemPingWrapper) Host() string {
 	return w.hstring
 }
 
-func (w *SystemPingWrapper) CalcStats(timeout_threshold int64) PWStats {
-	w.stats.ComputeState(timeout_threshold)
-	return *w.stats
+func (w *SystemPingWrapper) CalcStats(timeoutThreshold time.Duration) StatsSnapshot {
+	return w.stats.ComputeState(timeoutThreshold)
 }

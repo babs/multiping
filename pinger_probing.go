@@ -1,11 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	probing "github.com/prometheus-community/pro-bing"
@@ -15,92 +16,96 @@ type ProbingWrapper struct {
 	host       string
 	ip         *net.IPAddr
 	hstring    string
-	pinger     *probing.Pinger
 	size       int
 	stats      *PWStats
 	privileged bool
+	onFatal    func(error)
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
-func (w *ProbingWrapper) Start() {
-	var err error
-	w.pinger, err = probing.NewPinger(w.ip.String())
+func (w *ProbingWrapper) Start(ctx context.Context) error {
+	pinger, err := probing.NewPinger(w.ip.String())
 	if err != nil {
-		log.Fatalf("pinger initialization failed %s, %s", w.host, err)
+		return fmt.Errorf("pinger initialization failed for %s: %w", w.host, err)
 	}
 
-	w.pinger.SetLogger(probing.NoopLogger{}) // Silence all logging from the library
-
-	w.pinger.RecordRtts = false
-	w.pinger.OnSend = w.onSend
-	// pinger.OnSend = pingwrapper.OnRecv
-	w.pinger.OnRecv = w.onRecv
-	w.pinger.OnDuplicateRecv = w.onDuplicateRecv
-	w.pinger.Size = w.size
+	pinger.SetLogger(probing.NoopLogger{})
+	pinger.RecordRtts = false
+	pinger.OnRecv = w.onRecv
+	pinger.Size = w.size
 	if runtime.GOOS == "linux" {
-		w.pinger.SetDoNotFragment(true)
+		pinger.SetDoNotFragment(true)
 	}
 
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
-		w.pinger.SetPrivileged(true)
+		pinger.SetPrivileged(true)
 	} else {
-		w.pinger.SetPrivileged(w.privileged)
+		pinger.SetPrivileged(w.privileged)
 	}
 
 	w.hstring = fmt.Sprintf("%s (%s)", w.host, w.ip.String())
+	w.stats.SetIdentity(w.host, w.ip.IP.String())
 
-	w.stats.hrepr = w.host
-	w.stats.iprepr = w.ip.IP.String()
+	runCtx, cancel := context.WithCancel(ctx)
+	w.cancel = cancel
 
-	go func(w *ProbingWrapper) {
-		err := w.pinger.Run()
-		if err != nil {
-			log.Fatalf("%s", err)
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		if runErr := pinger.RunWithContext(runCtx); runErr != nil && runCtx.Err() == nil {
+			if w.onFatal != nil {
+				w.onFatal(fmt.Errorf("%s: %w", w.host, runErr))
+			} else {
+				w.stats.SetError(runErr.Error())
+			}
 		}
-	}(w)
+	}()
+
+	return nil
 }
 
 func (w *ProbingWrapper) Stop() {
-	w.pinger.Stop()
-}
-
-func (w *ProbingWrapper) onSend(pkt *probing.Packet) {
-	w.stats.lastsent = time.Now().UnixNano()
+	if w.cancel != nil {
+		w.cancel()
+	}
+	w.wg.Wait()
 }
 
 func (w *ProbingWrapper) onRecv(pkt *probing.Packet) {
-	// p.lastread = fmt.Sprintf("%d bytes from %s (%s): icmp_seq=%d time=%v",
-	//	pkt.Nbytes, p.host, pkt.IPAddr, pkt.Seq, pkt.Rtt)
-	// fmt.Print(p.lastread)
-	w.stats.has_ever_received = true
-	w.stats.lastrecv = time.Now().UnixNano()
-	w.stats.lastrtt = pkt.Rtt
-	w.stats.lastrtt_as_string = round(w.stats.lastrtt, 2).String()
-}
-
-func (w *ProbingWrapper) onDuplicateRecv(pkt *probing.Packet) {
-	// p.lastread = fmt.Sprintf("%d bytes from %s: icmp_seq=%d time=%v ttl=%v (DUP!)", pkt.Nbytes, pkt.IPAddr, pkt.Seq, pkt.Rtt, pkt.TTL)
+	w.stats.RecordReply(time.Now(), pkt.Rtt, roundDuration(pkt.Rtt, 2).String())
 }
 
 func (w *ProbingWrapper) Host() string {
 	return w.hstring
 }
 
-func (w *ProbingWrapper) CalcStats(timeout_threshold int64) PWStats {
-	w.stats.ComputeState(timeout_threshold)
-	return *w.stats
+func (w *ProbingWrapper) CalcStats(timeoutThreshold time.Duration) StatsSnapshot {
+	return w.stats.ComputeState(timeoutThreshold)
 }
 
-var divs = []time.Duration{
-	time.Duration(1), time.Duration(10), time.Duration(100), time.Duration(1000)}
+var durationDivs = []time.Duration{
+	1,
+	10,
+	100,
+	1000,
+}
 
-func round(d time.Duration, digits int) time.Duration {
+func roundDuration(d time.Duration, digits int) time.Duration {
+	if digits < 0 {
+		digits = 0
+	}
+	if digits >= len(durationDivs) {
+		digits = len(durationDivs) - 1
+	}
 	switch {
 	case d > time.Second:
-		d = d.Round(time.Second / divs[digits])
+		return d.Round(time.Second / durationDivs[digits])
 	case d > time.Millisecond:
-		d = d.Round(time.Millisecond / divs[digits])
+		return d.Round(time.Millisecond / durationDivs[digits])
 	case d > time.Microsecond:
-		d = d.Round(time.Microsecond / divs[digits])
+		return d.Round(time.Microsecond / durationDivs[digits])
+	default:
+		return d
 	}
-	return d
 }

@@ -1,113 +1,204 @@
+// Package main implements the multiping CLI for monitoring ICMP and TCP targets.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 )
 
-var Version = "v0.0.0"
-var CommitHash = "dev"
-var BuildTimestamp = "1970-01-01T00:00:00"
-var Builder = "go version go1.xx.y os/platform"
+var (
+	Version        = "v0.0.0"
+	CommitHash     = "dev"
+	BuildTimestamp = "1970-01-01T00:00:00"
+	Builder        = "go version go1.xx.y os/platform"
+)
+
+const (
+	defaultTimeoutThreshold = 2 * time.Second
+	refreshInterval         = 100 * time.Millisecond
+)
 
 type Options struct {
-	quiet               *bool
-	privileged          *bool
-	size                *int
-	system              *bool
-	log                 *string
-	update              *bool
-	system_ping_options *string
+	quiet             bool
+	privileged        bool
+	size              int
+	system            bool
+	logFile           string
+	update            bool
+	systemPingOptions string
 }
 
+type usageError struct {
+	err error
+}
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
 func main() {
-	options := Options{}
-	options.privileged = flag.Bool("privileged", false, "switch to privileged mode (default if run as root or on windows; ineffective with '-s')")
-	options.size = flag.Int("size", 24, "pure-go ICMP packet size (without header's 28 Bytes (note: values to test common limits: 1472 or 8972))\nnot relevant for system's ping, refer to system's ping man page and ping-options option")
-	options.system = flag.Bool("s", false, "uses system's ping")
-	options.system_ping_options = flag.String("ping-options", "", "quoted options to provide to system's ping (ex: \"-Q 2\"), implies '-s', refer to system's ping man page")
-	options.quiet = flag.Bool("q", false, "quiet mode, disable live update")
-	options.log = flag.String("log", "", "transition log `filename`")
-	options.update = flag.Bool("update", false, "check and update to latest version (source github)")
-	flag.Usage = usage
-	flag.Parse()
-	hosts := flag.Args()
+	if err := run(os.Args[0], os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		var uerr usageError
+		if errors.As(err, &uerr) {
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
-	if *options.update {
-		selfUpdate()
-		return
+func run(prog string, args []string, stdout, stderr io.Writer) (retErr error) {
+	var opts Options
+	fs := flag.NewFlagSet(prog, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.BoolVar(&opts.privileged, "privileged", false, "switch to privileged mode (default if run as root or on windows; ineffective with '-s')")
+	fs.IntVar(&opts.size, "size", 24, "pure-go ICMP packet size (without IP+ICMP headers: 28 Bytes IPv4 / 48 Bytes IPv6; e.g. 1472/8972 IPv4 or 1452/8952 IPv6)\nnot relevant for system's ping, refer to system's ping man page and ping-options option")
+	fs.BoolVar(&opts.system, "s", false, "uses system's ping")
+	fs.StringVar(&opts.systemPingOptions, "ping-options", "", "quoted options to provide to system's ping (ex: \"-Q 2\"), implies '-s', refer to system's ping man page")
+	fs.BoolVar(&opts.quiet, "q", false, "quiet mode, disable live update")
+	fs.StringVar(&opts.logFile, "log", "", "transition log `filename`")
+	fs.BoolVar(&opts.update, "update", false, "check and update to latest version (source github)")
+	fs.Usage = func() {
+		printUsage(fs, prog, stderr)
 	}
 
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return usageError{err: err}
+	}
+
+	// Run self-update and DNS resolution before intercepting signals so Ctrl-C exits immediately on blocking stdin/DNS.
+	if opts.update {
+		return selfUpdate(context.Background())
+	}
+
+	hosts := fs.Args()
 	if len(hosts) == 0 {
-		fmt.Println("no host provided")
-		return
+		return errors.New("no host provided")
 	}
 
-	if len(*options.system_ping_options) > 0 {
-		*options.system = true
+	if opts.systemPingOptions != "" {
+		opts.system = true
 	}
 
-	quitSig := make(chan bool)
-	quitFlag := false
-
-	transition_writer := &TransitionWriter{}
-	if *options.log != "" {
-		transition_writer.Init(*options.log, &quitFlag)
-		defer transition_writer.Close()
+	// Validate and resolve targets before creating the transition log so invalid targets never truncate an existing file.
+	wh, err := NewWrapperHolder(hosts, opts, nil)
+	if err != nil {
+		return err
 	}
 
-	wh := &WrapperHolder{}
-	wh.InitHosts(hosts, options, transition_writer)
+	var tw *TransitionWriter
+	if opts.logFile != "" {
+		tw, err = NewTransitionWriter(opts.logFile)
+		if err != nil {
+			return err
+		}
+		wh.SetTransitionWriter(tw)
+		defer func() {
+			if closeErr := tw.Close(); closeErr != nil && retErr == nil {
+				retErr = fmt.Errorf("close transition log: %w", closeErr)
+			}
+		}()
+	}
 
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
-	go func() {
-		<-c
-		wh.Stop()
-		quitFlag = true
-		quitSig <- true
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	wh.Start()
+	if err := wh.Start(ctx); err != nil {
+		return err
+	}
+	defer wh.Stop()
 
-	if !*options.quiet {
+	ticker := time.NewTicker(refreshInterval)
+	defer ticker.Stop()
+
+	if !opts.quiet {
 		display := NewDisplay(wh)
-		display.Start()
-
-		for !quitFlag {
-			display.Update()
-			time.Sleep(100 * time.Millisecond)
+		if err := display.Start(); err != nil {
+			return fmt.Errorf("start display: %w", err)
 		}
+		defer func() {
+			_ = display.Stop()
+		}()
 
-		display.Stop()
-	} else {
-		fmt.Print(VersionString())
-		for !quitFlag {
-			wh.CalcStats(2 * 1e9)
-			time.Sleep(100 * time.Millisecond)
+		display.Update()
+		for {
+			select {
+			case err := <-wh.Errors():
+				return err
+			case err := <-tw.Errors():
+				return fmt.Errorf("write transition log: %w", err)
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				display.Update()
+			}
 		}
 	}
 
-	<-quitSig
+	if _, err := fmt.Fprint(stdout, VersionString()); err != nil {
+		return err
+	}
+	reportedErrors := make([]string, len(wh.wrappers))
+	if err := pollQuietStats(wh, defaultTimeoutThreshold, stderr, reportedErrors); err != nil {
+		return err
+	}
+	for {
+		select {
+		case err := <-wh.Errors():
+			return err
+		case err := <-tw.Errors():
+			return fmt.Errorf("write transition log: %w", err)
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := pollQuietStats(wh, defaultTimeoutThreshold, stderr, reportedErrors); err != nil {
+				return err
+			}
+		}
+	}
+}
 
+func pollQuietStats(wh *WrapperHolder, timeoutThreshold time.Duration, stderr io.Writer, reportedErrors []string) error {
+	snaps := wh.CalcStats(timeoutThreshold)
+	failed := 0
+	for i, snap := range snaps {
+		if snap.ErrorMessage == "" {
+			continue
+		}
+		failed++
+		if reportedErrors[i] != snap.ErrorMessage {
+			reportedErrors[i] = snap.ErrorMessage
+			_, _ = fmt.Fprintf(stderr, "%s: %s\n", wh.wrappers[i].Host(), snap.ErrorMessage)
+		}
+	}
+	if len(snaps) > 0 && failed == len(snaps) {
+		return errors.New("all targets failed")
+	}
+	return nil
 }
 
 func VersionString() string {
-	return fmt.Sprintf("multiping %v-%v\n", Version, CommitHash)
+	return fmt.Sprintf("multiping %s-%s\n", Version, CommitHash)
 }
 
 func VersionStringLong() string {
-	return fmt.Sprintf("multiping %v-%v (build on %v using %v)\nhttps://github.com/babs/multiping\n\n", Version, CommitHash, BuildTimestamp, Builder)
+	return fmt.Sprintf("multiping %s-%s (build on %s using %s)\nhttps://github.com/babs/multiping\n\n", Version, CommitHash, BuildTimestamp, Builder)
 }
 
-func usage() {
-	fmt.Print(VersionStringLong())
-	fmt.Fprintf(flag.CommandLine.Output(), "Usage of %s:\n", os.Args[0])
-	flag.PrintDefaults()
-	fmt.Println(`  host [hosts...]
+func printUsage(fs *flag.FlagSet, prog string, out io.Writer) {
+	_, _ = fmt.Fprint(out, VersionStringLong())
+	_, _ = fmt.Fprintf(out, "Usage of %s:\n", prog)
+	fs.PrintDefaults()
+	_, _ = fmt.Fprintln(out, `  host [hosts...]
 
 Hosts can have the following form:
 - hostname or ip or ip://hostname => ping (implementation used depends on '-s' flag)
