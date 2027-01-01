@@ -172,7 +172,7 @@ func TestPWStats_DownFromStartThenRecovers(t *testing.T) {
 	}
 }
 
-func TestPWStats_ConcurrentAccess(t *testing.T) {
+func TestPWStats_ConcurrentAccess(_ *testing.T) {
 	stats := NewPWStats(nil)
 	stats.SetIdentity("127.0.0.1", "127.0.0.1")
 

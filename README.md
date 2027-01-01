@@ -3,7 +3,7 @@
 [![GitHub](https://img.shields.io/github/license/babs/multiping)](https://github.com/babs/multiping/blob/master/LICENSE)
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/babs/multiping)](https://github.com/babs/multiping/releases/latest)
 
-`multiping` is a cli tool to monitor several targets at once using pings or tcp probing with optional logging of transition between states in a file.
+`multiping` is a CLI tool to monitor several targets at once using ICMP pings or TCP probing, with optional logging of state transitions to a file.
 
 ## Demo
 
@@ -13,7 +13,7 @@ Example with an `unstable-server` that flaps every 6s and a few other targets:
 
 ![Demo01](https://raw.githubusercontent.com/babs/multiping/master/_demo/demo-001.svg)
 
-If you use a unix like shell, you can take advantage of shell's expansion for ranges like so:
+If you use a unix-like shell, you can take advantage of shell expansion for ranges:
 
 `multiping 192.168.0.{1..10}`
 
@@ -21,77 +21,77 @@ If you use a unix like shell, you can take advantage of shell's expansion for ra
 
 See `multiping -h` for detailed information.
 
-Available probing means are:
-- pure go ping (pro-bing, default)
-- OS's ping command, via background process
-- tcp (partial (S/SA/R tcp-shaker) or full handshake depending on the os)
+Available probing methods:
+- pure Go ping (`pro-bing`, default)
+- OS `ping` command, via a background process
+- TCP (partial S/SA/R via `tcp-shaker` or full handshake depending on the OS)
 
 ### ping
 
-Pure Go is the default option but for unprivileged users ([see linux notes](#linux-notes-on-pure-go-ping)), OS/system's ping command (usually available on OS with specific cap or setuid) can be used with a background spawn model with `-s` flag. Privileged mode (default when user is root or on windows) can be forcefully enabled with `-privileged`.
+Pure Go is the default option. For unprivileged users ([see Linux notes](#linux-notes-on-pure-go-ping)), the system `ping` command (usually available with capabilities or setuid) can be used with the `-s` flag. Privileged mode (default when running as root or on Windows) can be enabled with `-privileged`.
 
-On pure Go implementation, ICMP packet size can be specified using `-size` option, note that do-not-fragment bit is set only for linux platform (kind of defeat the purpose of `-size` on other platforms :/). Given size doesn't account for the 28 bytes header (note for usual limits: 1472 or 8972). This has no effect on system's ping, refer to system's manual and use `-ping-options`.
+On the pure Go implementation, ICMP packet size can be specified with `-size`. The do-not-fragment bit is set only on Linux (which limits `-size` MTU probing on other platforms). The given size excludes the 28-byte header (common limits: `1472` or `8972`). `-size` has no effect with `-s`; use `-ping-options` and refer to your system `ping` manual.
 
-Hint ca be given about address family resolution using `ip<family>://`, `ip://` is the default, `ip4://` to force IPv4 and `ip6://` to force IPv6, example:
- - `google.com` is equivalent to `ip://google.com`
- - `ip4://google.com` forces resolution of google.com as ipv4
- - `ip6://google.com` forces resolution of google.com as ipv6
+Hints can be given about address family resolution using `ip<family>://`: `ip://` is the default, `ip4://` forces IPv4, and `ip6://` forces IPv6. Example:
+- `google.com` is equivalent to `ip://google.com`
+- `ip4://google.com` forces resolution of `google.com` as IPv4
+- `ip6://google.com` forces resolution of `google.com` as IPv6
 
 ### TCP probing
 
-For tcp probing, on linux, freebsd and openbsd, S/SA/R pattern is used. This allows to probe tcp ports without really triggering an accept on the listening app. Issue is if a device in between perform syn poxing, the result might not reflect reality.
-On darwin and windows due to limitations, complete handshake is performed.
+For TCP probing, on Linux, S/SA/R probing is used to probe TCP ports without triggering an `accept` on the listening application. If an intermediate device performs SYN proxying, the result may not reflect the target host.
+On macOS, BSD, and Windows, a complete TCP handshake is performed.
 
-tcp probing example syntax:
+TCP probing syntax examples:
 - `tcp://google.com:80`
 - `tcp://192.168.0.1:443`
 - `tcp://[::1]:22`
 
-As for `ip://`, `tcp://` can also have hint of address family:
-- `tcp4://google.com:80` forces resolution of google.com as ipv4
-- `tcp6://google.com:80` forces resolution of google.com as ipv6
+As with `ip://`, `tcp://` supports address family hints:
+- `tcp4://google.com:80` forces IPv4 resolution
+- `tcp6://google.com:80` forces IPv6 resolution
 
 ### Transition logging
 
-Transition logging can be enabled using `-log filename`.
-Log format is pretty self explanatory:
+Transition logging can be enabled with `-log filename`.
+Each line is a JSON object with:
 
-* Timestamp (string): timestamp
-* UnixNano (int64): timestamp in nano seconds
-* Host (string): the host provided as arg (inc. proto)
-* Ip (string): the resolved host
-* State (bool): true if alive, false if timeout
-* Transition (string): "down to up" or "up to down"
+* `Timestamp` (string): timestamp
+* `UnixNano` (int64): timestamp in nanoseconds
+* `Host` (string): host provided as argument (including protocol)
+* `Ip` (string): resolved IP address
+* `State` (bool): `true` if alive, `false` if timed out
+* `Transition` (string): `"down to up"` or `"up to down"`
 
 ### Quiet mode
 
-`-q` disable the refreshing output, might be useful in conjunction with `-log`.
+`-q` disables the live terminal display, useful together with `-log`.
 
 ### Self update
 
-Starting v1.2.0, `multiping` can self-update against github releases with `-update` flag
+Starting with `v1.2.0`, `multiping` can self-update from GitHub releases with the `-update` flag. Releases are verified against `multiping.sha256sum` before replacing the binary.
 
-## Linux notes on pure go ping
+## Linux notes on pure Go ping
 
-If run unprivileged, you might need to allow groups to perform "unprivileged" ping via UDP with the following sysctl:
+When running unprivileged, you may need to allow unprivileged UDP ICMP sockets via sysctl:
 ```bash
 sysctl -w net.ipv4.ping_group_range="0 2147483647"
 ```
 
-You can also add net raw cap to the binary to use it with `-privileged` mode
+You can also grant `cap_net_raw` to the binary to use `-privileged`:
 ```bash
-cap_net_raw=+ep /path/to/your/compiled/binary
+sudo setcap cap_net_raw=+ep /path/to/your/compiled/binary
 ```
 
 ## Source
 
-Github repository: https://github.com/babs/multiping
+GitHub repository: https://github.com/babs/multiping
 
-### libs used
+### Libraries used
 
 * https://github.com/pterm/pterm
 * https://github.com/prometheus-community/pro-bing
 * https://github.com/tevino/tcp-shaker
-* https://github.com/valyala/fastjson
 * https://github.com/minio/selfupdate
 * https://github.com/ulikunitz/xz
+* https://github.com/google/shlex

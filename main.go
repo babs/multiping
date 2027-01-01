@@ -1,3 +1,4 @@
+// Package main implements the multiping CLI for monitoring ICMP and TCP targets.
 package main
 
 import (
