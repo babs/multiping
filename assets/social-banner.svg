@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none">
+  <defs>
+    <radialGradient id="glow-green" cx="0.18" cy="0.22" r="0.55">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#0D1117" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-red" cx="0.88" cy="0.82" r="0.5">
+      <stop offset="0%" stop-color="#F43F5E" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0D1117" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1" fill="#30363D" opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="640" fill="#0D1117"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <rect width="1280" height="640" fill="url(#glow-green)"/>
+  <rect width="1280" height="640" fill="url(#glow-red)"/>
+
+  <!-- Subtle outer frame -->
+  <rect x="28" y="28" width="1224" height="584" rx="20" stroke="#21262D" stroke-width="2"/>
+
+  <!-- Brand row: icon + wordmark -->
+  <g transform="translate(96, 94)">
+    <!-- Icon badge -->
+    <rect x="0" y="0" width="112" height="112" rx="24" fill="#161B22" stroke="#30363D" stroke-width="2"/>
+    <g transform="translate(18, 18) scale(3.1667)">
+      <path d="M2 5.2H6.6L8.7 2.2L11 7.8L12.7 5.2H22" stroke="#34D399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M2 12H13.4" stroke="#E2E8F0" stroke-width="2.1" stroke-linecap="round"/>
+      <path d="M16.8 9.8L21.2 14.2M21.2 9.8L16.8 14.2" stroke="#F43F5E" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M2 18.8H11.3L13.4 15.8L15.7 21.4L17.4 18.8H22" stroke="#34D399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Wordmark & tagline -->
+    <text x="148" y="64" fill="#F0F6FC" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="68" font-weight="700" letter-spacing="-2">multiping</text>
+    <text x="150" y="106" fill="#8B949E" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="400">Monitor multiple ICMP &amp; TCP targets at once from your terminal</text>
+  </g>
+
+  <!-- Terminal preview card -->
+  <g transform="translate(96, 258)">
+    <rect width="1088" height="236" rx="14" fill="#11161D" stroke="#30363D" stroke-width="1.5"/>
+    <!-- Window bar -->
+    <rect width="1088" height="40" rx="14" fill="#161B22"/>
+    <rect y="26" width="1088" height="14" fill="#161B22"/>
+    <line x1="0" y1="40" x2="1088" y2="40" stroke="#21262D" stroke-width="1.5"/>
+    <circle cx="24" cy="20" r="6" fill="#F43F5E" opacity="0.85"/>
+    <circle cx="46" cy="20" r="6" fill="#FBBF24" opacity="0.85"/>
+    <circle cx="68" cy="20" r="6" fill="#34D399" opacity="0.85"/>
+    <text x="96" y="25" fill="#8B949E" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14">$ multiping localhost tcp://edge-eu:443 db-replica-02</text>
+
+    <!-- Line 1: version -->
+    <text x="28" y="76" fill="#8B949E" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="18">multiping v1.5.4</text>
+
+    <!-- Line 2: healthy ICMP -->
+    <text x="28" y="114" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19">localhost (127.0.0.1)</text>
+    <g transform="translate(490, 96)">
+      <rect width="20" height="20" rx="4" fill="#22C55E"/>
+      <path d="M5 10.5L8.5 14L15.2 6.8" stroke="#0D1117" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="522" y="114" fill="#34D399" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19" font-weight="700">0.04ms</text>
+
+    <!-- Line 3: recovered TCP with last loss -->
+    <text x="28" y="156" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19">tcp://edge-eu:443 (198.51.100.10:443)</text>
+    <g transform="translate(490, 138)">
+      <rect width="20" height="20" rx="4" fill="#22C55E"/>
+      <path d="M5 10.5L8.5 14L15.2 6.8" stroke="#0D1117" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="522" y="156" fill="#34D399" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19" font-weight="700">12.4ms</text>
+    <text x="612" y="156" fill="#94A3B8" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="17">(last loss 11:24:02: 18s ago for 4s)</text>
+
+    <!-- Line 4: down host -->
+    <text x="28" y="198" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19">db-replica-02 (192.0.2.42)</text>
+    <g transform="translate(490, 180)">
+      <path d="M4 4L16 16M16 4L4 16" stroke="#F43F5E" stroke-width="3.2" stroke-linecap="round"/>
+    </g>
+    <text x="522" y="198" fill="#F43F5E" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="19" font-weight="700">last reply 6s ago</text>
+  </g>
+
+  <!-- Footer pills & URL -->
+  <g transform="translate(96, 526)">
+    <rect x="0" y="0" width="96" height="34" rx="17" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="48" y="22" text-anchor="middle" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="600">ICMP</text>
+
+    <rect x="108" y="0" width="84" height="34" rx="17" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="150" y="22" text-anchor="middle" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="600">TCP</text>
+
+    <rect x="204" y="0" width="144" height="34" rx="17" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="276" y="22" text-anchor="middle" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="600">JSONL logs</text>
+
+    <rect x="360" y="0" width="174" height="34" rx="17" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="447" y="22" text-anchor="middle" fill="#E6EDF3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="600">cross-platform</text>
+
+    <rect x="546" y="0" width="166" height="34" rx="17" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="629" y="22" text-anchor="middle" fill="#34D399" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="600">single binary</text>
+
+    <text x="1088" y="22" text-anchor="end" fill="#8B949E" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">github.com/babs/multiping</text>
+  </g>
+</svg>

@@ -1,7 +1,17 @@
-# multiping
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img src="assets/logo-dark.svg" alt="multiping logo" width="72" height="72">
+  </picture>
+</p>
 
-[![GitHub](https://img.shields.io/github/license/babs/multiping)](https://github.com/babs/multiping/blob/master/LICENSE)
-[![GitHub release (latest by date)](https://img.shields.io/github/v/release/babs/multiping)](https://github.com/babs/multiping/releases/latest)
+<h1 align="center">multiping</h1>
+
+<p align="center">
+  <a href="https://github.com/babs/multiping/blob/master/LICENSE"><img src="https://img.shields.io/github/license/babs/multiping" alt="License"></a>
+  <a href="https://github.com/babs/multiping/releases/latest"><img src="https://img.shields.io/github/v/release/babs/multiping" alt="Latest release"></a>
+</p>
 
 `multiping` is a CLI tool to monitor several targets at once using ICMP pings or TCP probing, with optional logging of state transitions to a file.
 
